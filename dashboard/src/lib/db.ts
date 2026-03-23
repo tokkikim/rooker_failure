@@ -56,12 +56,12 @@ const db = new Database(dbPath, { readonly: true, fileMustExist: true });
 const ERROR_TYPE_CASE = `
   CASE
     WHEN error_content LIKE '%카메라%' OR error_content LIKE '%Camera%' OR error_content LIKE '%AutoFocus%' THEN '카메라'
-    WHEN error_content LIKE '%프린터%' OR error_content LIKE '%Printer%' OR error_content LIKE '%RIBBON%' OR error_content LIKE '%printer%' THEN '프린터'
-    WHEN error_content LIKE '%카드리더기%' OR error_content LIKE '%지폐인식기%' OR error_content LIKE '%카드%' THEN '카드/결제'
+    WHEN error_content LIKE '%프린터%' OR error_content LIKE '%Printer%' OR error_content LIKE '%printer%' OR error_content LIKE '%RIBBON%' THEN '프린터'
+    WHEN error_content LIKE '%카드리더기%' OR error_content LIKE '%지폐인식기%' THEN '카드/결제'
     WHEN error_content LIKE '%이미지 서버%' OR error_content LIKE '%Image%Server%' THEN '이미지 서버'
-    WHEN error_content LIKE '%Connected%' OR error_content LIKE '%Reconnected%' THEN '접속 로그'
     WHEN error_content LIKE '%NullReference%' OR error_content LIKE '%Win32%' OR error_content LIKE '%UriFormat%' OR error_content LIKE '%Exception%' THEN '시스템 오류'
     WHEN error_content LIKE '%네트워크%' OR error_content LIKE '%Network%' THEN '네트워크'
+    WHEN error_content LIKE '%Connected%' OR error_content LIKE '%Reconnected%' THEN '접속 로그'
     ELSE '기타'
   END
 `;
@@ -235,14 +235,7 @@ export function getShopDetail(shopName: string) {
 
     const errorTypes = db.prepare(`
       SELECT
-        CASE
-          WHEN error_content LIKE '%카메라%' OR error_content LIKE '%Camera%' THEN '카메라'
-          WHEN error_content LIKE '%프린터%' OR error_content LIKE '%Printer%' OR error_content LIKE '%RIBBON%' THEN '프린터'
-          WHEN error_content LIKE '%카드리더기%' OR error_content LIKE '%카드%' THEN '카드/결제'
-          WHEN error_content LIKE '%Connected%' OR error_content LIKE '%Reconnected%' THEN '접속 로그'
-          WHEN error_content LIKE '%Exception%' THEN '시스템 오류'
-          ELSE '기타'
-        END as type,
+        ${ERROR_TYPE_CASE} as type,
         COUNT(*) as count
       FROM failures WHERE shop_name = ?
       GROUP BY type ORDER BY count DESC
