@@ -1,0 +1,12 @@
+{
+  "channels": [
+    {
+      "name": "미라트 스튜디오 장애알림",
+      "url": "https://app.slack.com/client/TMLEB3WAH/C06SA6URZ25"
+    }
+  ],
+  "max_iterations": 100,
+  "load_wait": 2.5,
+  "python_cmd": "python",
+  "last_updated": "2026-03-23T13:06:39.024Z"
+}

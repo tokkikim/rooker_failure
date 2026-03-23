@@ -1,0 +1,71 @@
+{
+  "types": [
+    {
+      "name": "카메라",
+      "patterns": [
+        "카메라",
+        "Camera",
+        "AutoFocus"
+      ]
+    },
+    {
+      "name": "프린터",
+      "patterns": [
+        "프린터",
+        "Printer",
+        "printer",
+        "RIBBON"
+      ]
+    },
+    {
+      "name": "카드/결제",
+      "patterns": [
+        "카드리더기",
+        "지폐인식기"
+      ]
+    },
+    {
+      "name": "이미지 서버",
+      "patterns": [
+        "이미지 서버",
+        "Image%Server"
+      ]
+    },
+    {
+      "name": "시스템 오류",
+      "patterns": [
+        "NullReference",
+        "Win32",
+        "UriFormat",
+        "Exception"
+      ]
+    },
+    {
+      "name": "네트워크",
+      "patterns": [
+        "네트워크",
+        "Network"
+      ]
+    },
+    {
+      "name": "보안키 매칭실패",
+      "patterns": [
+        "Serial key not found"
+      ]
+    },
+    {
+      "name": "웹소켓 에러",
+      "patterns": [
+        "웹소켓",
+        "웹 소캣 접속 실패"
+      ]
+    },
+    {
+      "name": "IO보드 연결실패",
+      "patterns": [
+        "I/O 보드를 확인 할 수 없습니다.",
+        "I/O 보드 이상"
+      ]
+    }
+  ]
+}

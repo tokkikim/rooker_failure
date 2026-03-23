@@ -5,6 +5,7 @@ import {
   getDeviceStats,
   getShopStats,
   getStats,
+  getFailuresCountRecent,
   getFailuresByType,
   getFailuresByDate,
   getRecurringFailures,
@@ -37,6 +38,7 @@ export default async function AnalyticsPage({ searchParams }: PageProps) {
     getStats(),
     getRecurringFailures(),
   ]);
+  const recent30 = getFailuresCountRecent(30);
 
   // Fetch filtered failures only when a filter is active
   const filteredFailures =
@@ -49,18 +51,18 @@ export default async function AnalyticsPage({ searchParams }: PageProps) {
   const peakHour = hourly.reduce((a, b) => (a.count > b.count ? a : b), hourly[0]);
   const topError = errorTypes[0];
 
-  // 이번 주 vs 지난 주 비교
+  // 직전 7일 vs 그 전 7일 비교 (완전한 기간끼리만 비교)
   const today = new Date();
-  const dayOfWeek = today.getDay() === 0 ? 7 : today.getDay();
-  const thisMonday = new Date(today); thisMonday.setDate(today.getDate() - dayOfWeek + 1);
-  const lastMonday = new Date(thisMonday); lastMonday.setDate(thisMonday.getDate() - 7);
-  const lastSunday = new Date(thisMonday); lastSunday.setDate(thisMonday.getDate() - 1);
   const fmt = (d: Date) => d.toISOString().split('T')[0];
-  const thisWeekData  = getFailureCountByPeriod(fmt(thisMonday), fmt(today), 'shop_name');
-  const lastWeekData  = getFailureCountByPeriod(fmt(lastMonday), fmt(lastSunday), 'shop_name');
-  const thisWeekTotal = thisWeekData.reduce((s, r) => s + r.count, 0);
-  const lastWeekTotal = lastWeekData.reduce((s, r) => s + r.count, 0);
-  const weekChange    = lastWeekTotal === 0 ? 0 : Math.round(((thisWeekTotal - lastWeekTotal) / lastWeekTotal) * 100);
+  const d1 = new Date(today); d1.setDate(today.getDate() - 1);   // yesterday
+  const d7 = new Date(today); d7.setDate(today.getDate() - 7);   // 7 days ago
+  const d8 = new Date(today); d8.setDate(today.getDate() - 8);   // 8 days ago
+  const d14 = new Date(today); d14.setDate(today.getDate() - 14); // 14 days ago
+  const recent7Data  = getFailureCountByPeriod(fmt(d7),  fmt(d1),  'shop_name');
+  const prev7Data    = getFailureCountByPeriod(fmt(d14), fmt(d8),  'shop_name');
+  const recent7Total = recent7Data.reduce((s, r) => s + r.count, 0);
+  const prev7Total   = prev7Data.reduce((s, r) => s + r.count, 0);
+  const weekChange   = prev7Total === 0 ? 0 : Math.round(((recent7Total - prev7Total) / prev7Total) * 100);
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-50 font-sans">
@@ -70,7 +72,7 @@ export default async function AnalyticsPage({ searchParams }: PageProps) {
         {/* 요약 KPI */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           {[
-            { label: '전체 장애', value: summary.total, unit: '건', color: 'text-white' },
+            { label: '최근 30일 장애', value: recent30, unit: `전체 누적 ${summary.total}건`, color: 'text-white' },
             { label: '모니터링 매장', value: summary.uniqueShops, unit: '개', color: 'text-orange-400' },
             { label: '최다 오류 유형', value: topError?.type ?? '—', unit: '', color: 'text-red-400' },
             { label: '피크 시간대', value: peakHour ? peakHour.label : '—', unit: `${peakHour?.count ?? 0}건`, color: 'text-blue-400' },
@@ -98,11 +100,11 @@ export default async function AnalyticsPage({ searchParams }: PageProps) {
              <Minus className="w-5 h-5" />}
           </div>
           <div className="flex-1">
-            <p className="text-[10px] font-black uppercase tracking-widest text-slate-500">이번 주 vs 지난 주</p>
+            <p className="text-[10px] font-black uppercase tracking-widest text-slate-500">직전 7일 vs 그 전 7일</p>
             <div className="flex items-baseline gap-2 mt-0.5">
-              <span className="text-sm font-black text-slate-400">{lastWeekTotal}건</span>
+              <span className="text-sm font-black text-slate-400">{prev7Total}건</span>
               <span className="text-slate-700 text-xs">→</span>
-              <span className="text-sm font-black text-white">{thisWeekTotal}건</span>
+              <span className="text-sm font-black text-white">{recent7Total}건</span>
               <span className={`text-xs font-black ml-1 ${weekChange < 0 ? 'text-green-400' : weekChange > 0 ? 'text-red-400' : 'text-slate-500'}`}>
                 {weekChange > 0 ? '+' : ''}{weekChange}%
               </span>

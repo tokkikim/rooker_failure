@@ -1,7 +1,48 @@
 import Database from 'better-sqlite3';
 import path from 'path';
+import fs from 'fs';
 
 const dbPath = path.resolve(process.cwd(), '../slack_failures.db');
+const ERROR_TYPES_PATH = path.resolve(process.cwd(), '../error_types.json');
+
+export const DB_EXISTS = fs.existsSync(dbPath);
+
+// ── 오류 유형 분류 CASE 식 ────────────────────────────────────────────────────
+
+const DEFAULT_ERROR_TYPES = [
+  { name: '카메라',     patterns: ['카메라', 'Camera', 'AutoFocus'] },
+  { name: '프린터',     patterns: ['프린터', 'Printer', 'printer', 'RIBBON'] },
+  { name: '카드/결제',  patterns: ['카드리더기', '지폐인식기'] },
+  { name: '이미지 서버',patterns: ['이미지 서버', 'Image%Server'] },
+  { name: '시스템 오류',patterns: ['NullReference', 'Win32', 'UriFormat', 'Exception'] },
+  { name: '네트워크',   patterns: ['네트워크', 'Network'] },
+  { name: '접속 로그',  patterns: ['Connected', 'Reconnected'] },
+];
+
+function buildCaseExpr(types: { name: string; patterns: string[] }[]): string {
+  const escape = (s: string) => s.replace(/'/g, "''");
+  const cases = types.map(t => {
+    const conds = t.patterns.map(p => `error_content LIKE '%${escape(p)}%'`).join(' OR ');
+    return `WHEN ${conds} THEN '${escape(t.name)}'`;
+  });
+  return `CASE\n    ${cases.join('\n    ')}\n    ELSE '기타'\n  END`;
+}
+
+let _caseExprCache: string | null = null;
+let _cacheTimestamp = 0;
+
+function getErrorTypeCaseExpr(): string {
+  const now = Date.now();
+  if (_caseExprCache && now - _cacheTimestamp < 30_000) return _caseExprCache;
+  try {
+    const config = JSON.parse(fs.readFileSync(ERROR_TYPES_PATH, 'utf-8'));
+    _caseExprCache = buildCaseExpr(config.types ?? DEFAULT_ERROR_TYPES);
+  } catch {
+    _caseExprCache = buildCaseExpr(DEFAULT_ERROR_TYPES);
+  }
+  _cacheTimestamp = now;
+  return _caseExprCache;
+}
 
 export interface Failure {
   id: number;
@@ -75,32 +116,114 @@ export interface ActionLog {
 }
 
 // 읽기 전용 연결 (기존 모든 쿼리용)
-const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+const db: Database.Database | null = DB_EXISTS
+  ? new Database(dbPath, { readonly: true, fileMustExist: true })
+  : null;
 
 // 쓰기 연결 (상태/메모/액션 로그용)
 let dbWrite: Database.Database | null = null;
-function getWriteDb(): Database.Database {
+function getWriteDb(): Database.Database | null {
+  if (!DB_EXISTS) return null;
   if (!dbWrite) {
     dbWrite = new Database(dbPath, { fileMustExist: true });
     dbWrite.pragma('journal_mode = WAL');
+    dbWrite.exec(`
+      CREATE TABLE IF NOT EXISTS interventions (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        date        TEXT NOT NULL,
+        title       TEXT NOT NULL,
+        scope       TEXT NOT NULL DEFAULT 'global',
+        scope_value TEXT NOT NULL DEFAULT '',
+        created_at  TEXT NOT NULL
+      );
+    `);
   }
   return dbWrite;
 }
 
-const ERROR_TYPE_CASE = `
-  CASE
-    WHEN error_content LIKE '%카메라%' OR error_content LIKE '%Camera%' OR error_content LIKE '%AutoFocus%' THEN '카메라'
-    WHEN error_content LIKE '%프린터%' OR error_content LIKE '%Printer%' OR error_content LIKE '%printer%' OR error_content LIKE '%RIBBON%' THEN '프린터'
-    WHEN error_content LIKE '%카드리더기%' OR error_content LIKE '%지폐인식기%' THEN '카드/결제'
-    WHEN error_content LIKE '%이미지 서버%' OR error_content LIKE '%Image%Server%' THEN '이미지 서버'
-    WHEN error_content LIKE '%NullReference%' OR error_content LIKE '%Win32%' OR error_content LIKE '%UriFormat%' OR error_content LIKE '%Exception%' THEN '시스템 오류'
-    WHEN error_content LIKE '%네트워크%' OR error_content LIKE '%Network%' THEN '네트워크'
-    WHEN error_content LIKE '%Connected%' OR error_content LIKE '%Reconnected%' THEN '접속 로그'
-    ELSE '기타'
-  END
-`;
+export interface Intervention {
+  id: number;
+  date: string;
+  title: string;
+  scope: string;
+  scope_value: string;
+  created_at: string;
+}
 
-export function getFailures(): Failure[] {
+export function getInterventions(): Intervention[] {
+  if (!db) return [];
+  try {
+    return db.prepare(
+      'SELECT * FROM interventions ORDER BY date DESC'
+    ).all() as Intervention[];
+  } catch { return []; }
+}
+
+export function addIntervention(
+  date: string, title: string, scope: string, scope_value: string
+): void {
+  getWriteDb()?.prepare(
+    'INSERT INTO interventions (date, title, scope, scope_value, created_at) VALUES (?, ?, ?, ?, ?)'
+  ).run(date, title, scope, scope_value, new Date().toISOString());
+}
+
+export function deleteIntervention(id: number): void {
+  getWriteDb()?.prepare('DELETE FROM interventions WHERE id = ?').run(id);
+}
+
+export function getDailyTrendFiltered(
+  scope: string,
+  scopeValue: string,
+  days: number = 90
+): DailyTrend[] {
+  if (!db) return [];
+  const start = new Date();
+  start.setDate(start.getDate() - days);
+  const startStr = start.toISOString().split('T')[0];
+  const base = `date >= ? AND date != '날짜미확인' AND date IS NOT NULL AND date != ''`;
+  try {
+    if (scope === 'shop') {
+      return db.prepare(
+        `SELECT date, COUNT(*) as count FROM failures WHERE ${base} AND shop_name = ? GROUP BY date ORDER BY date ASC`
+      ).all(startStr, scopeValue) as DailyTrend[];
+    }
+    if (scope === 'error_type') {
+      return db.prepare(
+        `SELECT date, COUNT(*) as count FROM failures WHERE ${base} AND (${getErrorTypeCaseExpr()}) = ? GROUP BY date ORDER BY date ASC`
+      ).all(startStr, scopeValue) as DailyTrend[];
+    }
+    return db.prepare(
+      `SELECT date, COUNT(*) as count FROM failures WHERE ${base} GROUP BY date ORDER BY date ASC`
+    ).all(startStr) as DailyTrend[];
+  } catch { return []; }
+}
+
+// ERROR_TYPE_CASE는 getErrorTypeCaseExpr()로 교체됨
+
+export const PAGE_SIZE = 50;
+
+export function getFailuresCountRecent(days: number = 30): number {
+  if (!db) return 0;
+  try {
+    const start = new Date();
+    start.setDate(start.getDate() - days);
+    const startStr = start.toISOString().split('T')[0];
+    return (db.prepare(
+      `SELECT COUNT(*) as cnt FROM failures WHERE date >= ? AND date != '날짜미확인' AND date IS NOT NULL AND date != ''`
+    ).get(startStr) as { cnt: number }).cnt;
+  } catch { return 0; }
+}
+
+export function getFailuresCount(): number {
+  if (!db) return 0;
+  try {
+    return (db.prepare('SELECT COUNT(*) as cnt FROM failures').get() as { cnt: number }).cnt;
+  } catch { return 0; }
+}
+
+export function getFailures(page = 1): Failure[] {
+  if (!db) return [];
+  const offset = (Math.max(1, page) - 1) * PAGE_SIZE;
   try {
     return db.prepare(`
       SELECT * FROM failures
@@ -108,13 +231,15 @@ export function getFailures(): Failure[] {
         CASE WHEN date = '날짜미확인' OR date IS NULL OR date = '' THEN 1 ELSE 0 END ASC,
         date DESC,
         time DESC
-    `).all() as Failure[];
+      LIMIT ? OFFSET ?
+    `).all(PAGE_SIZE, offset) as Failure[];
   } catch (e) {
     return [];
   }
 }
 
 export function getFailuresByShop(shopName: string): Failure[] {
+  if (!db) return [];
   try {
     return db.prepare(`
       SELECT * FROM failures
@@ -130,6 +255,7 @@ export function getFailuresByShop(shopName: string): Failure[] {
 }
 
 export function getFailuresByDate(date: string): Failure[] {
+  if (!db) return [];
   try {
     return db.prepare(`
       SELECT * FROM failures
@@ -142,10 +268,11 @@ export function getFailuresByDate(date: string): Failure[] {
 }
 
 export function getFailuresByType(errorType: string): Failure[] {
+  if (!db) return [];
   try {
     return db.prepare(`
       SELECT * FROM failures
-      WHERE (${ERROR_TYPE_CASE}) = ?
+      WHERE (${getErrorTypeCaseExpr()}) = ?
       ORDER BY
         CASE WHEN date = '날짜미확인' OR date IS NULL OR date = '' THEN 1 ELSE 0 END ASC,
         date DESC,
@@ -157,6 +284,7 @@ export function getFailuresByType(errorType: string): Failure[] {
 }
 
 export function getFailureById(id: number): Failure | undefined {
+  if (!db) return undefined;
   try {
     return db.prepare('SELECT * FROM failures WHERE id = ?').get(id) as Failure | undefined;
   } catch (e) {
@@ -165,6 +293,7 @@ export function getFailureById(id: number): Failure | undefined {
 }
 
 export function getShopStats(): ShopStat[] {
+  if (!db) return [];
   try {
     return db.prepare(`
       SELECT shop_name, COUNT(*) as count, GROUP_CONCAT(DISTINCT booth_name) as booths
@@ -176,6 +305,7 @@ export function getShopStats(): ShopStat[] {
 }
 
 export function getStats() {
+  if (!db) return { total: 0, uniqueShops: 0, latestError: '' };
   try {
     const result = db.prepare(`
       SELECT COUNT(*) as total, COUNT(DISTINCT shop_name) as uniqueShops,
@@ -189,6 +319,7 @@ export function getStats() {
 }
 
 export function getStatusCounts(): StatusCount[] {
+  if (!db) return [];
   try {
     return db.prepare(`
       SELECT COALESCE(status, '신규') as status, COUNT(*) as count
@@ -208,10 +339,11 @@ export function getStatusCounts(): StatusCount[] {
 }
 
 export function getErrorTypeStats(): ErrorTypeStat[] {
+  if (!db) return [];
   try {
     return db.prepare(`
       SELECT
-        ${ERROR_TYPE_CASE} as type,
+        ${getErrorTypeCaseExpr()} as type,
         COUNT(*) as count
       FROM failures
       GROUP BY type
@@ -238,6 +370,7 @@ function parseHour(time: string): number {
 }
 
 export function getHourlyStats(): HourlyStat[] {
+  if (!db) return [];
   try {
     const rows = db.prepare('SELECT time FROM failures').all() as { time: string }[];
     const counts: Record<number, number> = {};
@@ -256,6 +389,7 @@ export function getHourlyStats(): HourlyStat[] {
 }
 
 export function getDailyTrend(): DailyTrend[] {
+  if (!db) return [];
   try {
     return db.prepare(`
       SELECT date, COUNT(*) as count
@@ -270,6 +404,7 @@ export function getDailyTrend(): DailyTrend[] {
 }
 
 export function getDeviceStats(): DeviceStat[] {
+  if (!db) return [];
   try {
     return db.prepare(`
       SELECT device_name, COUNT(*) as count
@@ -285,6 +420,7 @@ export function getDeviceStats(): DeviceStat[] {
 }
 
 export function getShopDetail(shopName: string) {
+  if (!db) return { stat: null, errorTypes: [], booths: [] };
   try {
     const stat = db.prepare(`
       SELECT shop_name, COUNT(*) as total,
@@ -296,7 +432,7 @@ export function getShopDetail(shopName: string) {
 
     const errorTypes = db.prepare(`
       SELECT
-        ${ERROR_TYPE_CASE} as type,
+        ${getErrorTypeCaseExpr()} as type,
         COUNT(*) as count
       FROM failures WHERE shop_name = ?
       GROUP BY type ORDER BY count DESC
@@ -315,12 +451,13 @@ export function getShopDetail(shopName: string) {
 }
 
 export function getRecurringFailures(): RecurringFailure[] {
+  if (!db) return [];
   try {
     return db.prepare(`
       SELECT
         shop_name,
         booth_name,
-        ${ERROR_TYPE_CASE} as error_type,
+        ${getErrorTypeCaseExpr()} as error_type,
         COUNT(*) as occurrence_count,
         MAX(date) as last_date,
         MIN(date) as first_date
@@ -340,8 +477,9 @@ export function getFailureCountByPeriod(
   endDate: string,
   groupBy: 'shop_name' | 'booth_name' | 'error_type'
 ): { dimension: string; count: number }[] {
+  if (!db) return [];
   try {
-    const groupExpr = groupBy === 'error_type' ? ERROR_TYPE_CASE : groupBy;
+    const groupExpr = groupBy === 'error_type' ? getErrorTypeCaseExpr() : groupBy;
     return db.prepare(`
       SELECT ${groupExpr} as dimension, COUNT(*) as count
       FROM failures
@@ -358,19 +496,19 @@ export function getFailureCountByPeriod(
 // ── 쓰기 함수들 ──────────────────────────────────────────────────────────────
 
 export function updateFailureStatus(id: number, status: string): void {
-  getWriteDb().prepare(
+  getWriteDb()?.prepare(
     'UPDATE failures SET status = ?, updated_at = ? WHERE id = ?'
   ).run(status, new Date().toISOString(), id);
 }
 
 export function updateFailureNotes(id: number, notes: string): void {
-  getWriteDb().prepare(
+  getWriteDb()?.prepare(
     'UPDATE failures SET notes = ?, updated_at = ? WHERE id = ?'
   ).run(notes, new Date().toISOString(), id);
 }
 
 export function updateFailureAssignee(id: number, assigned_to: string): void {
-  getWriteDb().prepare(
+  getWriteDb()?.prepare(
     'UPDATE failures SET assigned_to = ?, updated_at = ? WHERE id = ?'
   ).run(assigned_to, new Date().toISOString(), id);
 }
@@ -383,7 +521,7 @@ export function addActionLog(
   newValue: string
 ): void {
   try {
-    getWriteDb().prepare(`
+    getWriteDb()?.prepare(`
       INSERT INTO action_logs (failure_id, action_type, actor, old_value, new_value, created_at)
       VALUES (?, ?, ?, ?, ?, ?)
     `).run(failureId, actionType, actor, oldValue, newValue, new Date().toISOString());
@@ -393,6 +531,7 @@ export function addActionLog(
 }
 
 export function getActionLogs(failureId: number): ActionLog[] {
+  if (!db) return [];
   try {
     return db.prepare(
       'SELECT * FROM action_logs WHERE failure_id = ? ORDER BY created_at DESC'
@@ -403,6 +542,7 @@ export function getActionLogs(failureId: number): ActionLog[] {
 }
 
 export function getRecentActions(limit: number = 15): ActionLog[] {
+  if (!db) return [];
   try {
     return db.prepare(`
       SELECT al.*, f.shop_name, f.booth_name, f.error_content

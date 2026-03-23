@@ -23,7 +23,6 @@ JS_GET_SCROLL_HEIGHT = """
                 return el.scrollHeight;
             }
         }
-        // 동적 탐색
         let best = 0;
         for (const el of document.querySelectorAll('*')) {
             const s = window.getComputedStyle(el);
@@ -34,6 +33,71 @@ JS_GET_SCROLL_HEIGHT = """
             }
         }
         return best;
+    }
+"""
+
+# 메시지 요소 → 스크롤 컨테이너를 직접 찾아 WheelEvent 주입
+JS_SCROLL_UP = """
+    () => {
+        // 1) 알려진 선택자로 컨테이너 탐색
+        const known = [
+            '.c-virtual_list__scroll_container',
+            '.c-scrollbar__child',
+            '[data-qa="message_pane"]',
+            '.p-message_pane',
+        ];
+        let container = null;
+        for (const sel of known) {
+            const el = document.querySelector(sel);
+            if (el && el.scrollHeight > el.clientHeight + 100) {
+                container = el;
+                break;
+            }
+        }
+
+        // 2) 메시지 요소에서 DOM 트리를 올라가며 스크롤 컨테이너 탐색
+        if (!container) {
+            const msg = document.querySelector(
+                '.c-message_kit__message, [data-qa="message_container"]'
+            );
+            let el = msg ? msg.parentElement : null;
+            while (el && el !== document.body) {
+                const s = window.getComputedStyle(el);
+                if ((s.overflowY === 'auto' || s.overflowY === 'scroll') &&
+                    el.scrollHeight > el.clientHeight + 100) {
+                    container = el;
+                    break;
+                }
+                el = el.parentElement;
+            }
+        }
+
+        if (!container) return { ok: false, reason: 'no_container' };
+
+        const before = container.scrollTop;
+
+        // 3) WheelEvent를 컨테이너에 직접 주입 (여러 번)
+        for (let i = 0; i < 10; i++) {
+            container.dispatchEvent(new WheelEvent('wheel', {
+                deltaY: -2000,
+                deltaMode: 0,
+                bubbles: true,
+                cancelable: true,
+                composed: true,
+            }));
+        }
+
+        // 4) scrollTop 도 직접 당김 (일부 버전 대응)
+        container.scrollTop = Math.max(0, container.scrollTop - 8000);
+
+        return {
+            ok: true,
+            before,
+            after: container.scrollTop,
+            scrollHeight: container.scrollHeight,
+            tag: container.tagName,
+            cls: container.className.slice(0, 60),
+        };
     }
 """
 
@@ -53,25 +117,54 @@ async def scrape_slack(
     use_headless = headless if headless is not None else session_exists
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(
+        launch_args = dict(
             headless=use_headless,
-            args=["--disable-blink-features=AutomationControlled"] if use_headless else [],
+            args=[
+                "--disable-blink-features=AutomationControlled",
+                "--disable-infobars",
+                "--no-sandbox",
+            ],
         )
+
+        # 시스템 Chrome 우선 → 없으면 Edge → 없으면 번들 Chromium
+        browser = None
+        for channel in ("chrome", "msedge", None):
+            try:
+                if channel:
+                    browser = await p.chromium.launch(channel=channel, **launch_args)
+                    print(f"브라우저: 시스템 {channel}")
+                else:
+                    browser = await p.chromium.launch(**launch_args)
+                    print("브라우저: Playwright 번들 Chromium (구버전 경고 가능)")
+                break
+            except Exception:
+                continue
+
+        if browser is None:
+            print("❌ 사용 가능한 브라우저를 찾을 수 없습니다.")
+            return
         print(f"브라우저 모드: {'헤드리스' if use_headless else '헤드풀'}")
+
+        COMMON_CONTEXT = dict(
+            user_agent=(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/131.0.0.0 Safari/537.36"
+            ),
+            viewport={"width": 1280, "height": 800},
+            locale="ko-KR",
+            extra_http_headers={"Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8"},
+        )
 
         # ── 세션 로드 / 로그인 ────────────────────────────────────────────
         if session_exists:
             context = await browser.new_context(
                 storage_state=storage_path,
-                user_agent=(
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                    "Chrome/124.0.0.0 Safari/537.36"
-                ),
+                **COMMON_CONTEXT,
             )
             print(f"저장된 세션 로드: {storage_path}")
         else:
-            context = await browser.new_context()
+            context = await browser.new_context(**COMMON_CONTEXT)
             print("세션 없음. Slack 로그인 창을 열겠습니다...")
             page = await context.new_page()
             await page.goto("https://app.slack.com/client/")
@@ -87,8 +180,16 @@ async def scrape_slack(
 
         # ── 채널 진입 ─────────────────────────────────────────────────────
         page = await context.new_page()
+
+        # 자동화 감지 우회
+        await page.add_init_script("""
+            Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+            Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3] });
+            window.chrome = { runtime: {} };
+        """)
+
         print(f"채널 접속 중: {channel_url}")
-        await page.goto(channel_url)
+        await page.goto(channel_url, wait_until="domcontentloaded")
 
         print("메시지 로딩 대기 중...")
         try:
@@ -98,7 +199,17 @@ async def scrape_slack(
             )
             await asyncio.sleep(3)  # 초기 렌더링 안정화
         except Exception as e:
-            print(f"메시지 로드 실패: {e}")
+            # 현재 URL 확인 — 로그인 페이지로 리디렉션됐는지 체크
+            current_url = page.url
+            page_text = await page.inner_text("body") if await page.query_selector("body") else ""
+            if "지원되지 않습니다" in page_text or "unsupported" in page_text.lower():
+                print("❌ Slack이 브라우저를 차단했습니다. --no-headless 옵션으로 재시도하세요.")
+            elif "sign" in current_url.lower() or "signin" in current_url.lower():
+                print("❌ 세션 만료. slack_auth.json 삭제 후 재실행하세요.")
+                print(f"   현재 URL: {current_url}")
+            else:
+                print(f"메시지 로드 실패: {e}")
+                print(f"   현재 URL: {current_url}")
             await browser.close()
             return
 
@@ -210,21 +321,30 @@ async def scrape_slack(
         print(f"초기 메시지 수집: {initial}개 | 타임스탬프 샘플: {sample_ts}\n")
 
         # ── 핵심 루프 ────────────────────────────────────────────────────
-        # Slack은 programmatic scrollTop 변경에 반응하지 않음.
-        # 실제 wheel 이벤트를 발생시켜야 가상 스크롤이 트리거됨.
-        print(f"마우스 휠 스크롤로 과거 메시지 수집 시작 (최대 {max_iterations}회)...")
+        print(f"스크롤로 과거 메시지 수집 시작 (최대 {max_iterations}회)...")
 
         no_new_streak = 0
-        already_known_streak = 0   # DB에 이미 있는 메시지 연속 감지 횟수
+        already_known_streak = 0
         prev_height = await page.evaluate(JS_GET_SCROLL_HEIGHT)
 
         for i in range(max_iterations):
-            # 1) 큰 폭으로 위로 스크롤 (실제 wheel 이벤트)
-            for _ in range(8):
-                await page.mouse.wheel(0, -3000)
-                await asyncio.sleep(0.1)
+            # 1) JS로 스크롤 컨테이너 직접 탐색 + WheelEvent 주입
+            scroll_result = await page.evaluate(JS_SCROLL_UP)
 
-            # 2) Slack 비동기 로딩 대기
+            if i == 0:
+                # 첫 번째 반복에서 컨테이너 정보 출력 (디버깅)
+                if scroll_result.get("ok"):
+                    print(f"  스크롤 컨테이너: {scroll_result.get('cls', '')[:50]}")
+                else:
+                    print(f"  ⚠️ 스크롤 컨테이너 미발견: {scroll_result.get('reason')} — 마우스 휠 폴백")
+
+            # 2) JS 실패 시 마우스 휠 폴백
+            if not scroll_result.get("ok"):
+                for _ in range(8):
+                    await page.mouse.wheel(0, -3000)
+                    await asyncio.sleep(0.1)
+
+            # 3) Slack 비동기 로딩 대기
             await asyncio.sleep(load_wait)
 
             try:

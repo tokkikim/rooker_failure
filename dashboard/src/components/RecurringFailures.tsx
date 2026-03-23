@@ -31,6 +31,20 @@ function daysBetween(first: string, last: string): number {
   }
 }
 
+function daysSince(dateStr: string): number {
+  if (!dateStr || dateStr === '날짜미확인') return 9999;
+  try {
+    const diff = Date.now() - new Date(dateStr).getTime();
+    return Math.floor(diff / (1000 * 60 * 60 * 24));
+  } catch { return 9999; }
+}
+
+function urgencyStyle(daysSinceLast: number): { border: string; badge: string; label: string } {
+  if (daysSinceLast <= 7)  return { border: 'border-red-500', badge: 'bg-red-500/20 text-red-300 border-red-500/40', label: '최근 7일' };
+  if (daysSinceLast <= 30) return { border: 'border-amber-500/50', badge: 'bg-amber-500/20 text-amber-300 border-amber-500/40', label: '최근 30일' };
+  return { border: 'border-slate-700', badge: 'bg-slate-700/40 text-slate-500 border-slate-600/40', label: `${daysSinceLast}일 전` };
+}
+
 export default function RecurringFailures({ data }: Props) {
   const router = useRouter();
 
@@ -57,13 +71,15 @@ export default function RecurringFailures({ data }: Props) {
       <div className="space-y-2">
         {data.map((item, i) => {
           const days = daysBetween(item.first_date, item.last_date);
+          const since = daysSince(item.last_date);
+          const urgency = urgencyStyle(since);
           const typeColor = ERROR_TYPE_COLORS[item.error_type] ?? ERROR_TYPE_COLORS['기타'];
 
           return (
             <button
               key={i}
               onClick={() => router.push(`/shops/${encodeURIComponent(item.shop_name)}`)}
-              className="w-full flex items-center gap-4 p-4 bg-slate-900/60 border-l-2 border-amber-500/50 rounded-r-2xl hover:bg-slate-900/80 hover:border-amber-400 transition-all text-left group"
+              className={`w-full flex items-center gap-4 p-4 bg-slate-900/60 border-l-2 ${urgency.border} rounded-r-2xl hover:bg-slate-900/80 transition-all text-left group`}
             >
               {/* Occurrence count badge */}
               <div className="shrink-0 flex flex-col items-center justify-center w-12 h-12 bg-amber-500/10 border border-amber-500/20 rounded-xl">
@@ -85,20 +101,20 @@ export default function RecurringFailures({ data }: Props) {
                   <span className={`inline-flex items-center px-2 py-0.5 rounded-lg border text-[9px] font-black ${typeColor}`}>
                     {item.error_type}
                   </span>
-                  {days > 0 ? (
+                  {days > 0 && (
                     <span className="text-[9px] text-slate-500 font-bold">{days}일간 지속</span>
-                  ) : (
-                    <span className="text-[9px] text-slate-600 font-bold">날짜 미확인</span>
-                  )}
-                  {item.last_date && item.last_date !== '날짜미확인' && (
-                    <span className="text-[9px] text-slate-600">마지막: {item.last_date}</span>
                   )}
                 </div>
               </div>
 
-              {/* Repeat indicator */}
-              <div className="shrink-0 text-right">
-                <span className="text-[10px] font-black text-amber-500/70">{item.occurrence_count}회 반복</span>
+              {/* Recency + repeat count */}
+              <div className="shrink-0 text-right space-y-1">
+                <span className={`inline-block px-2 py-0.5 rounded border text-[9px] font-black ${urgency.badge}`}>
+                  {urgency.label}
+                </span>
+                <p className="text-[9px] text-slate-600 font-bold">
+                  {item.last_date && item.last_date !== '날짜미확인' ? item.last_date : '날짜미확인'}
+                </p>
               </div>
             </button>
           );
