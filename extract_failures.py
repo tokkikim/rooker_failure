@@ -27,6 +27,31 @@ def init_db(db_path='slack_failures.db'):
         cursor.execute("ALTER TABLE failures ADD COLUMN raw_json TEXT")
     except sqlite3.OperationalError:
         pass  # 이미 존재
+    # 장애 조치 관련 컬럼 마이그레이션
+    for col_sql in [
+        "ALTER TABLE failures ADD COLUMN status TEXT DEFAULT '신규'",
+        "ALTER TABLE failures ADD COLUMN notes TEXT DEFAULT ''",
+        "ALTER TABLE failures ADD COLUMN assigned_to TEXT DEFAULT ''",
+        "ALTER TABLE failures ADD COLUMN updated_at TEXT DEFAULT ''",
+    ]:
+        try:
+            cursor.execute(col_sql)
+        except sqlite3.OperationalError:
+            pass  # 이미 존재
+    # 조치 이력 테이블
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS action_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            failure_id INTEGER NOT NULL,
+            action_type TEXT NOT NULL,
+            actor TEXT NOT NULL,
+            old_value TEXT DEFAULT '',
+            new_value TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (failure_id) REFERENCES failures(id)
+        )
+    ''')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_action_logs_failure ON action_logs(failure_id)')
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS scraped_messages (
             id INTEGER PRIMARY KEY AUTOINCREMENT,

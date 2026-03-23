@@ -1,15 +1,24 @@
-import { getFailures, getShopStats, getStats } from '@/lib/db';
+import { getFailures, getShopStats, getStats, getStatusCounts } from '@/lib/db';
 import { ShieldAlert, ShoppingBag, Terminal, Layers } from 'lucide-react';
 import FailureTable from '@/components/FailureTable';
 import NavBar from '@/components/NavBar';
 import ScrapePanel from '@/components/ScrapePanel';
 import ScrapeHistory from '@/components/ScrapeHistory';
+import ActivityFeed from '@/components/ActivityFeed';
 import Link from 'next/link';
 
+const STATUS_COLORS: Record<string, string> = {
+  '신규':     'text-red-400 border-red-500/30',
+  '확인중':   'text-yellow-400 border-yellow-500/30',
+  '조치완료': 'text-green-400 border-green-500/30',
+  '종료':     'text-slate-500 border-slate-700',
+};
+
 export default async function Dashboard() {
-  const failures  = await getFailures();
-  const shopStats = await getShopStats();
-  const summary   = await getStats();
+  const failures     = await getFailures();
+  const shopStats    = await getShopStats();
+  const summary      = await getStats();
+  const statusCounts = await getStatusCounts();
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-50 font-sans selection:bg-blue-500/30">
@@ -20,6 +29,21 @@ export default async function Dashboard() {
         {/* 수동 갱신 패널 */}
         <ScrapePanel />
         <ScrapeHistory />
+
+        {/* 상태별 요약 */}
+        {statusCounts.length > 0 && (
+          <div className="flex flex-wrap gap-3">
+            {statusCounts.map(({ status, count }) => (
+              <div
+                key={status}
+                className={`flex items-center gap-2 px-4 py-2 bg-slate-900 border rounded-2xl ${STATUS_COLORS[status] ?? 'text-slate-400 border-slate-700'}`}
+              >
+                <span className="text-xs font-black uppercase tracking-widest">{status}</span>
+                <span className="text-sm font-black">{count}</span>
+              </div>
+            ))}
+          </div>
+        )}
 
         {/* Hero Grid */}
         <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
@@ -67,8 +91,8 @@ export default async function Dashboard() {
 
         {/* Main Layout */}
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-10 pb-20">
-          {/* 매장 목록 */}
-          <div className="lg:col-span-4 space-y-4">
+          {/* 매장 목록 + 최근 활동 */}
+          <div className="lg:col-span-4 space-y-8">
             <div className="flex items-center justify-between mb-6 px-2">
               <h2 className="text-sm font-black text-slate-500 uppercase tracking-[0.2em] flex items-center gap-2">
                 <Layers className="w-4 h-4" /> Store Nodes
@@ -99,6 +123,9 @@ export default async function Dashboard() {
               ))}
             </div>
           </div>
+
+          {/* 최근 활동 피드 */}
+          <ActivityFeed />
 
           {/* 장애 테이블 */}
           <div className="lg:col-span-8 bg-slate-900 border border-slate-800 rounded-[3rem] overflow-hidden shadow-2xl">

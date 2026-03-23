@@ -8,6 +8,7 @@ import {
   getFailuresByType,
   getFailuresByDate,
   getRecurringFailures,
+  getFailureCountByPeriod,
 } from '@/lib/db';
 import NavBar from '@/components/NavBar';
 import ErrorTypeChart from '@/components/ErrorTypeChart';
@@ -17,7 +18,7 @@ import DeviceStats from '@/components/DeviceStats';
 import RecurringFailures from '@/components/RecurringFailures';
 import FailureTable from '@/components/FailureTable';
 import Link from 'next/link';
-import { TrendingUp, Store, Filter, CalendarDays } from 'lucide-react';
+import { TrendingUp, TrendingDown, Minus, Store, Filter, CalendarDays } from 'lucide-react';
 
 interface PageProps {
   searchParams: { type?: string; date?: string };
@@ -48,6 +49,19 @@ export default async function AnalyticsPage({ searchParams }: PageProps) {
   const peakHour = hourly.reduce((a, b) => (a.count > b.count ? a : b), hourly[0]);
   const topError = errorTypes[0];
 
+  // 이번 주 vs 지난 주 비교
+  const today = new Date();
+  const dayOfWeek = today.getDay() === 0 ? 7 : today.getDay();
+  const thisMonday = new Date(today); thisMonday.setDate(today.getDate() - dayOfWeek + 1);
+  const lastMonday = new Date(thisMonday); lastMonday.setDate(thisMonday.getDate() - 7);
+  const lastSunday = new Date(thisMonday); lastSunday.setDate(thisMonday.getDate() - 1);
+  const fmt = (d: Date) => d.toISOString().split('T')[0];
+  const thisWeekData  = getFailureCountByPeriod(fmt(thisMonday), fmt(today), 'shop_name');
+  const lastWeekData  = getFailureCountByPeriod(fmt(lastMonday), fmt(lastSunday), 'shop_name');
+  const thisWeekTotal = thisWeekData.reduce((s, r) => s + r.count, 0);
+  const lastWeekTotal = lastWeekData.reduce((s, r) => s + r.count, 0);
+  const weekChange    = lastWeekTotal === 0 ? 0 : Math.round(((thisWeekTotal - lastWeekTotal) / lastWeekTotal) * 100);
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-50 font-sans">
       <div className="max-w-7xl mx-auto p-4 md:p-8 space-y-10">
@@ -68,6 +82,37 @@ export default async function AnalyticsPage({ searchParams }: PageProps) {
             </div>
           ))}
         </div>
+
+        {/* 이번 주 vs 지난 주 개선 현황 */}
+        <Link
+          href="/analytics/compare"
+          className="flex items-center gap-5 p-5 bg-slate-900 border border-slate-800 rounded-2xl hover:border-blue-500/30 transition-all group"
+        >
+          <div className={`p-3 rounded-2xl border shrink-0 ${
+            weekChange < 0 ? 'bg-green-500/10 border-green-500/30 text-green-400' :
+            weekChange > 0 ? 'bg-red-500/10 border-red-500/30 text-red-400' :
+            'bg-slate-800 border-slate-700 text-slate-400'
+          }`}>
+            {weekChange < 0 ? <TrendingDown className="w-5 h-5" /> :
+             weekChange > 0 ? <TrendingUp className="w-5 h-5" /> :
+             <Minus className="w-5 h-5" />}
+          </div>
+          <div className="flex-1">
+            <p className="text-[10px] font-black uppercase tracking-widest text-slate-500">이번 주 vs 지난 주</p>
+            <div className="flex items-baseline gap-2 mt-0.5">
+              <span className="text-sm font-black text-slate-400">{lastWeekTotal}건</span>
+              <span className="text-slate-700 text-xs">→</span>
+              <span className="text-sm font-black text-white">{thisWeekTotal}건</span>
+              <span className={`text-xs font-black ml-1 ${weekChange < 0 ? 'text-green-400' : weekChange > 0 ? 'text-red-400' : 'text-slate-500'}`}>
+                {weekChange > 0 ? '+' : ''}{weekChange}%
+              </span>
+              {weekChange < 0 && <span className="text-[10px] text-green-400 font-bold">개선</span>}
+            </div>
+          </div>
+          <span className="text-[10px] font-black text-blue-500 uppercase tracking-widest group-hover:text-blue-400">
+            상세 비교 →
+          </span>
+        </Link>
 
         {/* 차트 상단 행 */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

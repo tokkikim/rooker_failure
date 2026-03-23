@@ -2,11 +2,12 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Activity, BarChart3, Home, Settings } from 'lucide-react';
+import { Activity, BarChart3, Home, Settings, TrendingDown } from 'lucide-react';
 
 const links = [
   { href: '/', label: 'Overview', icon: Home },
   { href: '/analytics', label: 'Analytics', icon: BarChart3 },
+  { href: '/analytics/compare', label: '개선 추적', icon: TrendingDown },
   { href: '/settings', label: '설정', icon: Settings },
 ];
 
