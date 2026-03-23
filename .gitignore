@@ -1,0 +1,34 @@
+# ── 민감 정보 (절대 올리면 안 됨) ──────────────────────────
+slack_auth.json          # Slack 세션 쿠키
+scraper_config.json      # 채널 URL 포함
+
+# ── 데이터 파일 (로컬 전용) ────────────────────────────────
+slack_failures.db
+messages.json
+scrape_history.json
+
+# ── Python ────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+env/
+
+# ── Node / Next.js ────────────────────────────────────────
+dashboard/node_modules/
+dashboard/.next/
+dashboard/.env
+dashboard/.env.local
+dashboard/.env*.local
+
+# ── 기타 로컬 파일 ────────────────────────────────────────
+failure_analysis.json
+image.png
+test.py
+dashboard/tsconfig.tsbuildinfo
+
+# ── OS ────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini

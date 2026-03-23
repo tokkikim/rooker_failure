@@ -1,0 +1,12 @@
+{
+  "channels": [
+    {
+      "name": "채널 이름 (예: 장애알림)",
+      "url": "https://app.slack.com/client/WORKSPACE_ID/CHANNEL_ID"
+    }
+  ],
+  "max_iterations": 100,
+  "load_wait": 2.5,
+  "python_cmd": "python",
+  "headless": true
+}
