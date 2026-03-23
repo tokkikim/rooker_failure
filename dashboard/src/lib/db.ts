@@ -13,6 +13,10 @@ export interface Failure {
   device_info: string;
   error_content: string;
   raw_json?: string;
+  status: string;
+  notes: string;
+  assigned_to: string;
+  updated_at: string;
 }
 
 export interface ShopStat {
@@ -51,7 +55,37 @@ export interface RecurringFailure {
   first_date: string;
 }
 
+export interface StatusCount {
+  status: string;
+  count: number;
+}
+
+export interface ActionLog {
+  id: number;
+  failure_id: number;
+  action_type: string;
+  actor: string;
+  old_value: string;
+  new_value: string;
+  created_at: string;
+  // joined fields from getRecentActions
+  shop_name?: string;
+  booth_name?: string;
+  error_content?: string;
+}
+
+// 읽기 전용 연결 (기존 모든 쿼리용)
 const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+
+// 쓰기 연결 (상태/메모/액션 로그용)
+let dbWrite: Database.Database | null = null;
+function getWriteDb(): Database.Database {
+  if (!dbWrite) {
+    dbWrite = new Database(dbPath, { fileMustExist: true });
+    dbWrite.pragma('journal_mode = WAL');
+  }
+  return dbWrite;
+}
 
 const ERROR_TYPE_CASE = `
   CASE
@@ -122,6 +156,14 @@ export function getFailuresByType(errorType: string): Failure[] {
   }
 }
 
+export function getFailureById(id: number): Failure | undefined {
+  try {
+    return db.prepare('SELECT * FROM failures WHERE id = ?').get(id) as Failure | undefined;
+  } catch (e) {
+    return undefined;
+  }
+}
+
 export function getShopStats(): ShopStat[] {
   try {
     return db.prepare(`
@@ -143,6 +185,25 @@ export function getStats() {
     return { total: result.total, uniqueShops: result.uniqueShops, latestError: result.latest };
   } catch (e) {
     return { total: 0, uniqueShops: 0, latestError: '' };
+  }
+}
+
+export function getStatusCounts(): StatusCount[] {
+  try {
+    return db.prepare(`
+      SELECT COALESCE(status, '신규') as status, COUNT(*) as count
+      FROM failures
+      GROUP BY status
+      ORDER BY CASE status
+        WHEN '신규' THEN 1
+        WHEN '확인중' THEN 2
+        WHEN '조치완료' THEN 3
+        WHEN '종료' THEN 4
+        ELSE 5
+      END
+    `).all() as StatusCount[];
+  } catch (e) {
+    return [];
   }
 }
 
@@ -269,6 +330,87 @@ export function getRecurringFailures(): RecurringFailure[] {
       ORDER BY occurrence_count DESC
       LIMIT 30
     `).all() as RecurringFailure[];
+  } catch (e) {
+    return [];
+  }
+}
+
+export function getFailureCountByPeriod(
+  startDate: string,
+  endDate: string,
+  groupBy: 'shop_name' | 'booth_name' | 'error_type'
+): { dimension: string; count: number }[] {
+  try {
+    const groupExpr = groupBy === 'error_type' ? ERROR_TYPE_CASE : groupBy;
+    return db.prepare(`
+      SELECT ${groupExpr} as dimension, COUNT(*) as count
+      FROM failures
+      WHERE date BETWEEN ? AND ?
+        AND date != '날짜미확인' AND date IS NOT NULL AND date != ''
+      GROUP BY dimension
+      ORDER BY count DESC
+    `).all(startDate, endDate) as { dimension: string; count: number }[];
+  } catch (e) {
+    return [];
+  }
+}
+
+// ── 쓰기 함수들 ──────────────────────────────────────────────────────────────
+
+export function updateFailureStatus(id: number, status: string): void {
+  getWriteDb().prepare(
+    'UPDATE failures SET status = ?, updated_at = ? WHERE id = ?'
+  ).run(status, new Date().toISOString(), id);
+}
+
+export function updateFailureNotes(id: number, notes: string): void {
+  getWriteDb().prepare(
+    'UPDATE failures SET notes = ?, updated_at = ? WHERE id = ?'
+  ).run(notes, new Date().toISOString(), id);
+}
+
+export function updateFailureAssignee(id: number, assigned_to: string): void {
+  getWriteDb().prepare(
+    'UPDATE failures SET assigned_to = ?, updated_at = ? WHERE id = ?'
+  ).run(assigned_to, new Date().toISOString(), id);
+}
+
+export function addActionLog(
+  failureId: number,
+  actionType: string,
+  actor: string,
+  oldValue: string,
+  newValue: string
+): void {
+  try {
+    getWriteDb().prepare(`
+      INSERT INTO action_logs (failure_id, action_type, actor, old_value, new_value, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(failureId, actionType, actor, oldValue, newValue, new Date().toISOString());
+  } catch (e) {
+    // action_logs 테이블 미존재 시 무시 (마이그레이션 전 환경)
+  }
+}
+
+export function getActionLogs(failureId: number): ActionLog[] {
+  try {
+    return db.prepare(
+      'SELECT * FROM action_logs WHERE failure_id = ? ORDER BY created_at DESC'
+    ).all(failureId) as ActionLog[];
+  } catch (e) {
+    return [];
+  }
+}
+
+export function getRecentActions(limit: number = 15): ActionLog[] {
+  try {
+    return db.prepare(`
+      SELECT al.*, f.shop_name, f.booth_name, f.error_content
+      FROM action_logs al
+      JOIN failures f ON f.id = al.failure_id
+      ORDER BY al.created_at DESC
+      LIMIT ?
+    `).all(limit) as ActionLog[];
   } catch (e) {
     return [];
   }
